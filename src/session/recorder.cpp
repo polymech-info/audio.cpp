@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -252,9 +253,10 @@ struct RateConv {
 struct WavOut {
     static constexpr std::uint32_t k_max_frames = (0xFFFFFFFFu - 36u) / 2u;
 
-    std::ofstream file;
+    std::fstream file;
     std::uint32_t frames = 0;
     int rate = k_speech_rate;
+    int stamped = -1;
     bool failed = false;
     bool limited = false;
 
@@ -264,23 +266,50 @@ struct WavOut {
             close();
     }
 
-    bool open(const std::string& path, int sample_rate)
+    bool open(const std::string& path, int sample_rate, bool append)
     {
         rate = sample_rate > 0 ? sample_rate : k_speech_rate;
         failed = false;
-        file.open(path, std::ios::binary | std::ios::trunc);
+        stamped = -1;
+        if (append)
+            return open_append(path);
+        file.open(path, std::ios::binary | std::ios::trunc | std::ios::out);
         if (!file) {
             failed = true;
             return false;
         }
         unsigned char hdr[44] = {};
-        file.write(reinterpret_cast<const char*>(hdr), 44);
+        file.write(reinterpret_cast<char*>(hdr), 44);
         frames = 0;
         if (!file) {
             failed = true;
             return false;
         }
         return true;
+    }
+
+    bool open_append(const std::string& path)
+    {
+        file.open(path, std::ios::binary | std::ios::in | std::ios::out);
+        if (!file) {
+            failed = true;
+            return false;
+        }
+        unsigned char hdr[44];
+        file.read(reinterpret_cast<char*>(hdr), 44);
+        const int channels = hdr[22] | (hdr[23] << 8);
+        const int bits = hdr[34] | (hdr[35] << 8);
+        const int file_rate = static_cast<int>(hdr[24] | (hdr[25] << 8) | (hdr[26] << 16) | (hdr[27] << 24));
+        const std::uint32_t data = static_cast<std::uint32_t>(hdr[40] | (hdr[41] << 8) | (hdr[42] << 16) | (hdr[43] << 24));
+        if (!file || hdr[0] != 'R' || hdr[8] != 'W' || channels != 1 || bits != 16 || file_rate != rate || data % 2u != 0) {
+            failed = true;
+            return false;
+        }
+        frames = data / 2u;
+        file.clear();
+        file.seekp(static_cast<std::streamoff>(44u + data));
+        file.seekg(static_cast<std::streamoff>(44u + data));
+        return static_cast<bool>(file);
     }
 
     bool write(const std::int16_t* pcm, std::size_t n)
@@ -301,7 +330,29 @@ struct WavOut {
             return false;
         }
         frames += static_cast<std::uint32_t>(n);
+        const int second = rate > 0 ? static_cast<int>(frames / static_cast<std::uint32_t>(rate)) : 0;
+        if (second != stamped)
+            stamp();
         return true;
+    }
+
+    // Rewrites the header and returns to the end, so a killed process keeps a playable file.
+    void stamp()
+    {
+        if (!file.is_open() || failed)
+            return;
+        const auto end = file.tellp();
+        if (end < 44)
+            return;
+        unsigned char hdr[44];
+        fill_header(hdr);
+        file.seekp(0);
+        file.write(reinterpret_cast<const char*>(hdr), 44);
+        file.seekp(end);
+        file.flush();
+        if (!file)
+            file.clear();
+        stamped = rate > 0 ? static_cast<int>(frames / static_cast<std::uint32_t>(rate)) : 0;
     }
 
     bool close()
@@ -311,9 +362,19 @@ struct WavOut {
         const bool io_failed = failed || !file;
         if (!file)
             file.clear();
-        const std::uint32_t data_bytes = frames * static_cast<std::uint32_t>(sizeof(std::int16_t));
         unsigned char hdr[44];
-        std::memset(hdr, 0, sizeof(hdr));
+        fill_header(hdr);
+        file.seekp(0);
+        file.write(reinterpret_cast<const char*>(hdr), 44);
+        const bool header_ok = static_cast<bool>(file);
+        file.close();
+        return header_ok && !io_failed;
+    }
+
+    void fill_header(unsigned char* hdr) const
+    {
+        const std::uint32_t data_bytes = frames * static_cast<std::uint32_t>(sizeof(std::int16_t));
+        std::memset(hdr, 0, 44);
         hdr[0] = 'R'; hdr[1] = 'I'; hdr[2] = 'F'; hdr[3] = 'F';
         put(hdr + 4, 36u + data_bytes);
         hdr[8] = 'W'; hdr[9] = 'A'; hdr[10] = 'V'; hdr[11] = 'E';
@@ -327,11 +388,6 @@ struct WavOut {
         hdr[34] = 16; hdr[35] = 0;
         hdr[36] = 'd'; hdr[37] = 'a'; hdr[38] = 't'; hdr[39] = 'a';
         put(hdr + 40, data_bytes);
-        file.seekp(0);
-        file.write(reinterpret_cast<const char*>(hdr), 44);
-        const bool header_ok = static_cast<bool>(file);
-        file.close();
-        return header_ok && !io_failed;
     }
 
     static void put(unsigned char* dst, std::uint32_t value)
@@ -357,7 +413,7 @@ struct WavOut {
         const auto path = dir / "take.wav";
         {
             WavOut wav;
-            if (!wav.open(path.string(), 16000))
+            if (!wav.open(path.string(), 16000, false))
                 fail("wav open");
             const std::int16_t pcm[4] = {1, -2, 3, -4};
             if (!wav.write(pcm, 4) || !wav.close())
@@ -373,7 +429,7 @@ struct WavOut {
         }
         {
             WavOut wav;
-            if (!wav.open(path.string(), 16000))
+            if (!wav.open(path.string(), 16000, false))
                 fail("wav reopen");
             wav.file.setstate(std::ios::badbit);
             const std::int16_t one = 7;
@@ -382,7 +438,7 @@ struct WavOut {
         }
         {
             WavOut wav;
-            if (!wav.open(path.string(), 48000))
+            if (!wav.open(path.string(), 48000, false))
                 fail("wav limit open");
             wav.frames = k_max_frames - 1;
             const std::int16_t extra[2] = {1, 2};
@@ -400,27 +456,32 @@ struct WavOut {
     }
 };
 
-void measure_levels(const std::int16_t* pcm, std::size_t n, int& rms, int& peak)
+bool measure_levels(const std::int16_t* pcm, std::size_t n, int& rms, int& peak)
 {
     std::uint64_t sum = 0;
     int max_abs = 0;
+    bool clipped = false;
     for (std::size_t i = 0; i < n; ++i) {
         const int sample = pcm[i];
         const int mag = sample < 0 ? -sample : sample;
         if (mag > max_abs)
             max_abs = mag;
+        if (mag >= 32767)
+            clipped = true;
         sum += static_cast<std::uint64_t>(static_cast<std::int64_t>(sample) * sample);
     }
     rms = static_cast<int>(std::lround(std::sqrt(static_cast<double>(sum) / static_cast<double>(n))));
     peak = max_abs;
+    return clipped;
 }
 
 struct PcmTap {
-    static constexpr std::size_t cap = 16000 * 3;
+    static constexpr std::size_t cap = 16000 * 20;
     std::size_t limit;
     std::vector<std::int16_t> buf;
     std::size_t read = 0;
     std::size_t count = 0;
+    std::uint64_t dropped = 0;
 
     explicit PcmTap(std::size_t n = cap)
         : limit(n < 2 ? cap : n), buf(limit)
@@ -431,6 +492,7 @@ struct PcmTap {
     {
         read = 0;
         count = 0;
+        dropped = 0;
     }
 
     void push(const std::int16_t* pcm, std::size_t n)
@@ -438,12 +500,14 @@ struct PcmTap {
         if (!pcm || n == 0)
             return;
         if (n >= limit) {
+            dropped += static_cast<std::uint64_t>(count + (n - limit));
             pcm += n - limit;
             n = limit;
             read = 0;
             count = 0;
         } else if (count + n > limit) {
             const std::size_t drop = count + n - limit;
+            dropped += drop;
             read = (read + drop) % limit;
             count -= drop;
         }
@@ -492,6 +556,15 @@ struct Engine {
     RecorderStatus status;
     std::atomic<bool> stop{false};
     std::atomic<bool> paused{false};
+    std::atomic<bool> clipped{false};
+    std::atomic<int> mark_count{0};
+    std::atomic<int> aac_kbps{0};
+    std::atomic<int> device_id{0};
+    std::atomic<std::int64_t> tap_dropped{0};
+    std::atomic<std::int64_t> play_dropped{0};
+    std::mutex notes;
+    std::string note_path;
+    std::vector<TakeMark> marks;
     std::atomic<bool> want_gtcrn{false};
     std::atomic<bool> want_aec{false};
     std::atomic<bool> want_agc{false};
@@ -507,7 +580,54 @@ struct Engine {
     RecorderStatus copy()
     {
         std::lock_guard<std::mutex> lock(mu);
-        return status;
+        RecorderStatus out = status;
+        out.paused = paused.load(std::memory_order_relaxed);
+        out.clipped = clipped.load(std::memory_order_relaxed);
+        out.marks = mark_count.load(std::memory_order_relaxed);
+        out.aac_kbps = aac_kbps.load(std::memory_order_relaxed);
+        out.tap_dropped = tap_dropped.load(std::memory_order_relaxed);
+        out.play_dropped = play_dropped.load(std::memory_order_relaxed);
+        out.device_id = device_id.load(std::memory_order_relaxed);
+        return out;
+    }
+
+    std::string note_json(const RecorderStatus& st)
+    {
+        std::lock_guard<std::mutex> lock(notes);
+        std::string json = "{\"fileRate\":" + std::to_string(st.file_rate)
+            + ",\"aacKbps\":" + std::to_string(aac_kbps.load(std::memory_order_relaxed))
+            + ",\"clipped\":" + (clipped.load(std::memory_order_relaxed) ? "true" : "false")
+            + ",\"marks\":[";
+        for (std::size_t i = 0; i < marks.size(); ++i) {
+            if (i > 0)
+                json += ',';
+            json += "{\"ms\":" + std::to_string(marks[i].at_ms) + ",\"label\":\"";
+            for (unsigned char c : marks[i].label) {
+                if (c == '"' || c == '\\')
+                    json += '\\';
+                if (c == '\n' || c == '\r')
+                    json += ' ';
+                else
+                    json += static_cast<char>(c);
+            }
+            json += "\"}";
+        }
+        json += "]}";
+        return json;
+    }
+
+    void flush_note(const RecorderStatus& st)
+    {
+        const std::string path = [&] {
+            std::lock_guard<std::mutex> lock(notes);
+            return note_path;
+        }();
+        if (path.empty())
+            return;
+        const std::string json = note_json(st);
+        std::ofstream out(path + ".take.json", std::ios::binary | std::ios::trunc);
+        if (out)
+            out << json;
     }
 
     void publish(const RecorderStatus& next)
@@ -524,6 +644,7 @@ struct Engine {
         if (!tap_on.load(std::memory_order_relaxed))
             return;
         tap.push(pcm, n);
+        tap_dropped.store(static_cast<std::int64_t>(tap.dropped), std::memory_order_relaxed);
     }
 
     std::size_t tap_pull(std::int16_t* dst, std::size_t max)
@@ -536,6 +657,7 @@ struct Engine {
     {
         std::lock_guard<std::mutex> lock(tap_mu);
         tap.clear();
+        tap_dropped.store(0, std::memory_order_relaxed);
     }
 
     void play_push(const std::int16_t* pcm, std::size_t n)
@@ -546,6 +668,7 @@ struct Engine {
         if (!play_on.load(std::memory_order_relaxed))
             return;
         play.push(pcm, n);
+        play_dropped.store(static_cast<std::int64_t>(play.dropped), std::memory_order_relaxed);
     }
 
     std::size_t play_pull(std::int16_t* dst, std::size_t max)
@@ -558,12 +681,13 @@ struct Engine {
     {
         std::lock_guard<std::mutex> lock(play_mu);
         play.clear();
+        play_dropped.store(0, std::memory_order_relaxed);
     }
 
-    void run(int opened_rate, int file_rate, std::string path, std::string model, std::uint64_t token)
+    void run(int opened_rate, int file_rate, std::string path, std::string model, std::uint64_t token, bool append)
     {
         try {
-            run_body(opened_rate, file_rate, std::move(path), std::move(model), token);
+            run_body(opened_rate, file_rate, std::move(path), std::move(model), token, append);
         } catch (const std::exception& ex) {
             pm::audio::log::warn(std::string("[recorder] ") + ex.what());
             RecorderStatus failed = copy();
@@ -580,10 +704,11 @@ struct Engine {
             publish(failed);
             aaudio_capture_stop();
         }
+        flush_note(copy());
         worker_done.store(true, std::memory_order_release);
     }
 
-    void run_body(int opened_rate, int file_rate, std::string path, std::string model, std::uint64_t token)
+    void run_body(int opened_rate, int file_rate, std::string path, std::string model, std::uint64_t token, bool append)
     {
         struct StopCapture {
             ~StopCapture() { aaudio_capture_stop(); }
@@ -593,7 +718,7 @@ struct Engine {
         resample.reset(opened_rate, file_rate);
         WavOut wav;
         RecorderStatus local = copy();
-        if (!wav.open(path, file_rate)) {
+        if (!wav.open(path, file_rate, append)) {
             local.ok = false;
             local.running = false;
             local.reason = "couldn't write the recording";
@@ -640,7 +765,8 @@ struct Engine {
         auto write_block = [&](const std::int16_t* pcm, std::size_t n) -> bool {
             if (n == 0 || !pcm)
                 return true;
-            measure_levels(pcm, n, local.rms, local.peak);
+            if (measure_levels(pcm, n, local.rms, local.peak))
+                clipped.store(true, std::memory_order_relaxed);
             if (!wav.write(pcm, n))
                 return false;
             local.frames_written += static_cast<std::int64_t>(n);
@@ -941,6 +1067,52 @@ std::string logic_checks_impl()
     return err;
 }
 
+struct WavHead {
+    bool ok = false;
+    int rate = 0;
+    std::uint32_t frames = 0;
+};
+
+WavHead read_wav_head(const std::string& path)
+{
+    WavHead head;
+    std::ifstream in(path, std::ios::binary);
+    unsigned char hdr[44];
+    in.read(reinterpret_cast<char*>(hdr), 44);
+    if (!in || hdr[0] != 'R' || hdr[8] != 'W')
+        return head;
+    const int channels = hdr[22] | (hdr[23] << 8);
+    const int bits = hdr[34] | (hdr[35] << 8);
+    const int rate = static_cast<int>(hdr[24] | (hdr[25] << 8) | (hdr[26] << 16) | (hdr[27] << 24));
+    const std::uint32_t data = static_cast<std::uint32_t>(hdr[40] | (hdr[41] << 8) | (hdr[42] << 16) | (hdr[43] << 24));
+    if (channels != 1 || bits != 16 || data % 2u != 0 || rate < 8000)
+        return head;
+    head.ok = true;
+    head.rate = rate;
+    head.frames = data / 2u;
+    return head;
+}
+
+void read_marks(const std::string& path, std::vector<TakeMark>& marks)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return;
+    const std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::size_t at = 0;
+    while ((at = body.find("\"ms\":", at)) != std::string::npos) {
+        at += 5;
+        char* end = nullptr;
+        const long ms = std::strtol(body.c_str() + at, &end, 10);
+        if (end == body.c_str() + at)
+            break;
+        TakeMark mark;
+        mark.at_ms = ms;
+        marks.push_back(std::move(mark));
+        at = static_cast<std::size_t>(end - body.c_str());
+    }
+}
+
 } // namespace
 
 RecorderStatus recorder_start(const RecorderRequest& request)
@@ -971,12 +1143,27 @@ RecorderStatus recorder_start(const RecorderRequest& request)
         return denied;
     }
 
-    const bool speech = request.gtcrn || request.aec || request.agc;
-    const int file_rate = speech ? k_speech_rate : k_hq_rate;
+    const bool speech = !request.append && (request.gtcrn || request.aec || request.agc);
+    const int asked = request.file_rate == k_speech_rate || request.file_rate == k_hq_rate
+        ? request.file_rate : 0;
+    int file_rate = speech ? k_speech_rate : (asked != 0 ? asked : k_hq_rate);
+    std::uint32_t existing_frames = 0;
+    if (request.append) {
+        const WavHead head = read_wav_head(request.wav_path);
+        if (!head.ok || (head.rate != k_speech_rate && head.rate != k_hq_rate)) {
+            RecorderStatus denied;
+            denied.reason = "that recording can't be continued";
+            return denied;
+        }
+        file_rate = head.rate;
+        existing_frames = head.frames;
+    }
+    const int aac = request.aac_kbps == 64 || request.aac_kbps == 128 ? request.aac_kbps : 0;
     // VOICE_COMMUNICATION when AEC is on so platform AcousticEchoCanceler can bind.
     const char* preset = request.aec ? "communication" : "recognition";
+    const bool specific = request.device_id > 0;
     const AAudioStatus opened = aaudio_capture_start(
-        request.token, -1, false, preset, file_rate);
+        request.token, specific ? request.device_id : -1, specific, preset, file_rate);
     if (!opened.ok) {
         RecorderStatus denied;
         denied.reason = opened.reason.empty() ? "capture did not start" : opened.reason;
@@ -985,6 +1172,18 @@ RecorderStatus recorder_start(const RecorderRequest& request)
 
     eng.stop.store(false, std::memory_order_relaxed);
     eng.paused.store(false, std::memory_order_relaxed);
+    eng.clipped.store(false, std::memory_order_relaxed);
+    eng.mark_count.store(0, std::memory_order_relaxed);
+    eng.aac_kbps.store(aac, std::memory_order_relaxed);
+    eng.device_id.store(request.device_id, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(eng.notes);
+        eng.note_path = request.wav_path;
+        eng.marks.clear();
+        if (request.append)
+            read_marks(request.wav_path + ".take.json", eng.marks);
+        eng.mark_count.store(static_cast<int>(eng.marks.size()), std::memory_order_relaxed);
+    }
     eng.want_gtcrn.store(request.gtcrn, std::memory_order_relaxed);
     eng.want_aec.store(request.aec, std::memory_order_relaxed);
     eng.want_agc.store(request.agc, std::memory_order_relaxed);
@@ -1001,19 +1200,28 @@ RecorderStatus recorder_start(const RecorderRequest& request)
         starting.aec_requested = request.aec;
         starting.agc_requested = request.agc;
         starting.session_id = opened.session_id;
+        starting.aac_kbps = aac;
+        starting.frames_written = existing_frames;
+        if (speech && asked == k_hq_rate)
+            starting.filter_note = "Noise removal saves this take at 16 kHz.";
         eng.publish(starting);
     }
     const int rate = opened.sample_rate > 0 ? opened.sample_rate : file_rate;
     eng.worker_done.store(false, std::memory_order_release);
     try {
         eng.worker = std::thread([rate, file_rate, path = request.wav_path, model = request.model_path,
-                                  token = request.token] {
-            engine().run(rate, file_rate, std::move(path), std::move(model), token);
+                                  token = request.token, append = request.append] {
+            engine().run(rate, file_rate, std::move(path), std::move(model), token, append);
         });
     } catch (const std::exception& ex) {
         pm::audio::log::warn(std::string("[recorder] thread: ") + ex.what());
         aaudio_capture_stop();
         eng.worker_done.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(eng.notes);
+            eng.note_path.clear();
+            eng.marks.clear();
+        }
         RecorderStatus denied;
         denied.reason = "recording thread did not start";
         eng.publish(denied);
@@ -1044,6 +1252,31 @@ void recorder_pause(bool on)
     engine().paused.store(on, std::memory_order_release);
 }
 
+bool recorder_mark(const std::string& label)
+{
+    Engine& eng = engine();
+    const RecorderStatus st = eng.copy();
+    if (!st.running)
+        return false;
+    const int rate = st.file_rate > 0 ? st.file_rate : k_speech_rate;
+    TakeMark mark;
+    mark.at_ms = rate > 0 ? st.frames_written * 1000 / rate : 0;
+    mark.label = label;
+    {
+        std::lock_guard<std::mutex> lock(eng.notes);
+        eng.marks.push_back(std::move(mark));
+        eng.mark_count.store(static_cast<int>(eng.marks.size()), std::memory_order_relaxed);
+    }
+    eng.flush_note(st);
+    return true;
+}
+
+std::string recorder_take_note()
+{
+    Engine& eng = engine();
+    return eng.note_json(eng.copy());
+}
+
 RecorderStatus recorder_stop()
 {
     Engine& eng = engine();
@@ -1054,7 +1287,6 @@ RecorderStatus recorder_stop()
         eng.worker.join();
     eng.worker_done.store(true, std::memory_order_release);
     eng.stop.store(false, std::memory_order_relaxed);
-    eng.tap_clear();
     eng.play_clear();
     RecorderStatus status = eng.copy();
     if (status.reason.empty())
@@ -1098,6 +1330,74 @@ void recorder_play(bool on)
 std::size_t recorder_play_pull(std::int16_t* dst, std::size_t max_samples)
 {
     return engine().play_pull(dst, max_samples);
+}
+
+std::string wav_quiet_spans(const std::string& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    unsigned char hdr[44];
+    in.read(reinterpret_cast<char*>(hdr), 44);
+    if (!in || hdr[0] != 'R' || hdr[8] != 'W')
+        return "[]";
+    const int channels = hdr[22] | (hdr[23] << 8);
+    const int rate = static_cast<int>(hdr[24] | (hdr[25] << 8) | (hdr[26] << 16) | (hdr[27] << 24));
+    const int bits = hdr[34] | (hdr[35] << 8);
+    const std::uint32_t data = static_cast<std::uint32_t>(hdr[40] | (hdr[41] << 8) | (hdr[42] << 16) | (hdr[43] << 24));
+    if (channels < 1 || channels > 2 || bits != 16 || rate < 8000)
+        return "[]";
+    const int window = std::max(1, rate / 50);
+    const int need = window * 20;
+    std::vector<std::int16_t> buf(static_cast<std::size_t>(window * channels));
+    std::uint32_t left = data;
+    std::int64_t frame = 0;
+    int quiet = 0;
+    std::int64_t span_at = 0;
+    bool open = false;
+    std::string json = "[";
+    bool any = false;
+    auto close_span = [&](std::int64_t end_frame) {
+        const std::int64_t start_ms = span_at * 1000 / rate;
+        const std::int64_t end_ms = end_frame * 1000 / rate;
+        if (end_ms - start_ms < 400)
+            return;
+        if (any)
+            json += ',';
+        any = true;
+        json += "{\"startMs\":" + std::to_string(start_ms) + ",\"endMs\":" + std::to_string(end_ms) + "}";
+    };
+    while (left >= static_cast<std::uint32_t>(buf.size() * sizeof(std::int16_t))) {
+        in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size() * sizeof(std::int16_t)));
+        if (!in)
+            break;
+        left -= static_cast<std::uint32_t>(buf.size() * sizeof(std::int16_t));
+        std::uint64_t sum = 0;
+        const std::size_t samples = buf.size() / static_cast<std::size_t>(channels);
+        for (std::size_t i = 0; i < samples; ++i) {
+            int mixed = 0;
+            for (int c = 0; c < channels; ++c)
+                mixed += buf[i * static_cast<std::size_t>(channels) + static_cast<std::size_t>(c)];
+            mixed /= channels;
+            sum += static_cast<std::uint64_t>(static_cast<std::int64_t>(mixed) * mixed);
+        }
+        const int rms = samples == 0 ? 0 : static_cast<int>(std::lround(std::sqrt(static_cast<double>(sum) / static_cast<double>(samples))));
+        if (rms < 500) {
+            if (!open) {
+                open = true;
+                span_at = frame;
+                quiet = 0;
+            }
+            quiet += window;
+        } else if (open) {
+            if (quiet >= need)
+                close_span(frame);
+            open = false;
+        }
+        frame += window;
+    }
+    if (open && quiet >= need)
+        close_span(frame);
+    json += ']';
+    return json;
 }
 
 std::string recorder_logic_checks()

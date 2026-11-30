@@ -99,6 +99,7 @@ set(PM_AUDIO_SOURCES
   src/vad_gate_selftest.cpp
   src/devices.cpp
   src/pcm_record_buffer.cpp
+  src/monitor.cpp
   src/record_session.cpp
   src/mf_aac_record_writer.cpp)
 

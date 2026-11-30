@@ -1,6 +1,7 @@
 #include "pm/audio/session/audio_session_selftest.hpp"
 #include "pm/audio/clock_trial.hpp"
 #include "pm/audio/stream_gap.hpp"
+#include "pm/audio/monitor.hpp"
 #include "pm/audio/vad_gate_selftest.hpp"
 #include "pm/audio/session/recorder.hpp"
 
@@ -583,7 +584,7 @@ SelfTestReport run_selftest(std::string_view suite)
     SelfTestReport report;
     if (suite != "all" && suite != "lease" && suite != "route" && suite != "event" && suite != "graph"
         && suite != "record" && suite != "voice" && suite != "vad-gate" && suite != "clock"
-        && suite != "gap") {
+        && suite != "gap" && suite != "monitor") {
         report.json = "{\"ok\":false,\"function\":\"audio-session\",\"error\":\"unknown suite\"}";
         return report;
     }
@@ -603,6 +604,10 @@ SelfTestReport run_selftest(std::string_view suite)
     if (want_suite(suite, "vad-gate")) {
         const VadGateSelfTestReport vg = run_vad_gate_selftest();
         st.expect(vg.ok, "vad-gate", vg.detail);
+    }
+    if (want_suite(suite, "monitor")) {
+        const pm::audio::monitor::SelfTestReport mon = pm::audio::monitor::run_selftest();
+        st.expect(mon.ok, "monitor", mon.detail);
     }
     if (want_suite(suite, "clock"))
         check_clock(st);

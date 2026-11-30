@@ -18,5 +18,7 @@ using SinkFn = void (*)(Level, const std::string&);
 
 void set_enabled(EnabledFn fn);
 void set_sink(SinkFn fn);
+EnabledFn enabled_fn();
+SinkFn sink();
 
 } // namespace pm::audio::log

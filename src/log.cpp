@@ -28,6 +28,18 @@ void set_sink(SinkFn fn)
     g_sink = fn;
 }
 
+EnabledFn enabled_fn()
+{
+    std::lock_guard<std::mutex> lock(g_mu);
+    return g_enabled;
+}
+
+SinkFn sink()
+{
+    std::lock_guard<std::mutex> lock(g_mu);
+    return g_sink;
+}
+
 bool trace_enabled()
 {
     std::lock_guard<std::mutex> lock(g_mu);
