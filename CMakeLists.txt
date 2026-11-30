@@ -100,6 +100,7 @@ set(PM_AUDIO_SOURCES
   src/devices.cpp
   src/pcm_record_buffer.cpp
   src/monitor.cpp
+  src/opus_stream.cpp
   src/record_session.cpp
   src/mf_aac_record_writer.cpp)
 
@@ -207,7 +208,27 @@ if(FEATURE_AUDIO_SOURCES)
 endif()
 target_include_directories(pm-audio-lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(pm-audio-lib PUBLIC cxx_std_20)
+if(NOT TARGET opus)
+  include(FetchContent)
+  set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+  set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+  set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+  set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+  set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+  # DOWNLOAD_EXTRACT_TIMESTAMP needs CMake 3.24. The Android NDK cmake is 3.22
+  # and turns that option into a broken URL list.
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+    FetchContent_Declare(opus
+      URL https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  else()
+    FetchContent_Declare(opus
+      URL https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz)
+  endif()
+  FetchContent_MakeAvailable(opus)
+endif()
 target_link_libraries(pm-audio-lib PUBLIC nlohmann_json::nlohmann_json miniaudio_hdr)
+target_link_libraries(pm-audio-lib PRIVATE opus)
 if(TARGET webrtc_vad)
   target_compile_definitions(pm-audio-lib PUBLIC HAVE_WEBRTC_VAD=1)
   target_link_libraries(pm-audio-lib PUBLIC webrtc_vad)

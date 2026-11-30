@@ -19,6 +19,10 @@ namespace pm::audio {
 // and the echo-cancellation backend before the device opens.
 using DevicePrepareFn = void (*)();
 void set_device_prepare(DevicePrepareFn fn);
+/// Runs the host hook registered with set_device_prepare. The node calls this
+/// when the audio routes come up, so connection logs reach the process logger
+/// before a device opens.
+void prepare_devices();
 
 struct DeviceInfo {
     std::string name;

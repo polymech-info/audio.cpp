@@ -1026,6 +1026,7 @@ struct SourceHost::Impl {
             {"peak", peak},
             {"stalled", stalled},
             {"dropped", running && live->ring ? live->ring->dropped.load(std::memory_order_relaxed) : 0},
+            {"lastCaptureAgeMs", running && last > 0 ? (now - last) / 1000000 : -1},
             {"sampleRate", running ? live->sample_rate : 0},
             {"bits", running ? live->bits : 0},
             {"channels", running ? k_channels : 0},
@@ -1181,6 +1182,49 @@ struct SourceHost::Impl {
         }
         return read_cursor(ring, cursor, dst, max_frames, wait_ms);
     }
+
+    SourceReply open_feed(std::uint32_t sample_rate)
+    {
+        if (sample_rate != 16000 && sample_rate != 24000 && sample_rate != k_rate)
+            return {400, {{"ok", false}, {"error", "sampleRate must be 16000, 24000, or 48000"}}};
+        auto session = std::make_unique<Session>();
+        session->sample_rate = sample_rate;
+        session->bits = 16;
+        session->input = "feed";
+        session->kind = "feed";
+        session->ring = std::make_shared<PcmRing>(sample_rate);
+        std::unique_ptr<Session> old;
+        std::shared_ptr<PcmRing> dropped;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            session->id = ++seq;
+            old = std::move(live);
+            live = std::move(session);
+            pending.input = "feed";
+            pending.kind = "feed";
+            pending.sample_rate = sample_rate;
+            if (old)
+                dropped = old->ring;
+        }
+        close_ring(dropped);
+        old.reset();
+        std::lock_guard<std::mutex> lk(mu);
+        return {200, status_unlocked()};
+    }
+
+    void feed(const std::int16_t* pcm, int frames)
+    {
+        std::shared_ptr<PcmRing> ring;
+        std::shared_ptr<Levels> levels;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (!live || live->kind != "feed" || frames <= 0)
+                return;
+            ring = live->ring;
+            levels = live->levels;
+        }
+        note_pcm(levels, ring, pcm, static_cast<size_t>(frames));
+    }
 };
 
 SourceHost::SourceHost()
@@ -1247,6 +1291,17 @@ int SourceHost::pull_cursor(std::uint64_t session, std::uint64_t cursor, std::in
                             int wait_ms)
 {
     return impl_->pull_cursor(session, cursor, dst, max_frames, wait_ms);
+}
+
+SourceReply SourceHost::open_feed(std::uint32_t sample_rate)
+{
+    std::lock_guard<std::mutex> gate(impl_->control);
+    return impl_->open_feed(sample_rate);
+}
+
+void SourceHost::feed(const std::int16_t* pcm, int frames)
+{
+    impl_->feed(pcm, frames);
 }
 
 SourceReply SourceHost::status() const

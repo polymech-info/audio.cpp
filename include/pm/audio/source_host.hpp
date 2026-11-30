@@ -44,6 +44,11 @@ public:
     std::uint64_t subscribe(std::uint64_t session);
     void unsubscribe(std::uint64_t session, std::uint64_t cursor);
     int pull_cursor(std::uint64_t session, std::uint64_t cursor, std::int16_t* dst, int max_frames, int wait_ms);
+    /// One local PCM feed and no device. The server audio CLI uses this.
+    /// A group room is a later caller. This does not open one.
+    SourceReply open_feed(std::uint32_t sample_rate);
+    /// Interleaved s16 for the feed session. A device capture ignores it.
+    void feed(const std::int16_t* pcm, int frames);
     /// Body fields: input, sampleRate (16000, 24000, or 48000), bits (16),
     /// and for mix also mic and loopback, or sources[{spec,gain}].
     SourceReply start(const nlohmann::json& body);

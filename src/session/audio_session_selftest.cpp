@@ -2,6 +2,7 @@
 #include "pm/audio/clock_trial.hpp"
 #include "pm/audio/stream_gap.hpp"
 #include "pm/audio/monitor.hpp"
+#include "pm/audio/opus_stream.hpp"
 #include "pm/audio/vad_gate_selftest.hpp"
 #include "pm/audio/session/recorder.hpp"
 
@@ -14,6 +15,7 @@
 #include "pm/audio/voice/voice_pipeline.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -577,6 +579,116 @@ void check_gap(State& st)
     st.expect(starved.underrun && starved.shortfall > starved.expected_bytes / 2, "a short window is an underrun");
 }
 
+double channel_rms(const std::vector<std::int16_t>& pcm, int channels, int channel)
+{
+    double acc = 0;
+    int n = 0;
+    for (std::size_t i = static_cast<std::size_t>(channel); i < pcm.size(); i += static_cast<std::size_t>(channels)) {
+        const double s = pcm[i];
+        acc += s * s;
+        ++n;
+    }
+    return n == 0 ? 0 : std::sqrt(acc / n);
+}
+
+std::vector<std::int16_t> roundtrip(State& st, int rate, int channels, const char* name)
+{
+    pm::audio::opus_stream::Encoder enc;
+    pm::audio::opus_stream::Decoder dec;
+    const bool opened = enc.open(rate, channels) && dec.open(rate, channels);
+    st.expect(opened, name);
+    if (!opened)
+        return {};
+    const int frame = enc.frame_samples();
+    const std::size_t n = static_cast<std::size_t>(frame) * static_cast<std::size_t>(channels);
+    std::vector<std::int16_t> pcm(n * 10);
+    for (std::size_t i = 0; i < pcm.size(); i += static_cast<std::size_t>(channels)) {
+        const double t = static_cast<double>(i / static_cast<std::size_t>(channels)) / rate;
+        pcm[i] = static_cast<std::int16_t>(std::sin(2 * 3.141592653589793 * 440.0 * t) * 8000);
+        if (channels == 2)
+            pcm[i + 1] = static_cast<std::int16_t>(std::sin(2 * 3.141592653589793 * 880.0 * t) * 1500);
+    }
+    std::vector<std::int16_t> back;
+    back.reserve(pcm.size());
+    bool healthy = true;
+    for (int i = 0; i < 10; ++i) {
+        const auto packet = enc.encode(pcm.data() + static_cast<std::size_t>(i) * n, n);
+        if (packet.empty()) {
+            healthy = false;
+            break;
+        }
+        const auto got = dec.decode(packet.data(), packet.size());
+        if (got.size() != n) {
+            healthy = false;
+            break;
+        }
+        back.insert(back.end(), got.begin(), got.end());
+    }
+    st.expect(healthy && back.size() == pcm.size(), name);
+    return back;
+}
+
+void check_opus(State& st)
+{
+    using pm::audio::opus_stream::Decoder;
+    using pm::audio::opus_stream::Encoder;
+    using pm::audio::opus_stream::PacketReader;
+    using pm::audio::opus_stream::append_packet;
+    using pm::audio::opus_stream::frame_samples;
+    using pm::audio::opus_stream::rate_ok;
+
+    st.expect(!rate_ok(44100) && frame_samples(44100) == 0, "44100 is not an opus rate");
+    st.expect(frame_samples(48000) == 960 && frame_samples(16000) == 320, "20 ms frame sizes");
+
+    Encoder refused;
+    st.expect(!refused.open(44100, 1) && refused.fault() == "format", "encoder rejects 44100");
+    Encoder enc;
+    st.expect(enc.open(48000, 1), "encoder opens 48 kHz mono");
+    std::vector<std::int16_t> tiny(100);
+    st.expect(enc.encode(tiny.data(), tiny.size()).empty() && enc.fault() == "short", "a short pcm buffer is not a frame");
+
+    const auto mono = roundtrip(st, 48000, 1, "48 kHz mono roundtrip");
+    st.expect(channel_rms(mono, 1, 0) > 1500, "48 kHz tone survives", std::to_string(channel_rms(mono, 1, 0)));
+    const auto voice = roundtrip(st, 16000, 1, "16 kHz mono roundtrip");
+    st.expect(channel_rms(voice, 1, 0) > 1500, "16 kHz tone survives", std::to_string(channel_rms(voice, 1, 0)));
+    const auto stereo = roundtrip(st, 48000, 2, "48 kHz stereo roundtrip");
+    const double left = channel_rms(stereo, 2, 0);
+    const double right = channel_rms(stereo, 2, 1);
+    st.expect(left > 1500 && right > 200 && left > right * 1.5, "stereo keeps the louder channel",
+              std::to_string(left) + " / " + std::to_string(right));
+
+    Decoder dec;
+    st.expect(dec.open(48000, 1), "decoder opens");
+    const std::uint8_t junk[] = {0x00};
+    st.expect(dec.decode(junk, 1).empty() && dec.fault() == "decode", "a short packet is not a 20 ms frame");
+    st.expect(dec.decode(junk, 0).empty() && dec.fault() == "short", "an empty packet is not a frame");
+
+    std::vector<std::uint8_t> framed;
+    const std::uint8_t payload[] = {0x11, 0x22, 0x33, 0x44, 0x55};
+    append_packet(framed, payload, 5);
+    append_packet(framed, payload, 0);
+    st.expect(framed.size() == 7, "a zero length is not written");
+
+    PacketReader reader;
+    const std::uint8_t head = framed[0];
+    reader.write(&head, 1);
+    const auto waiting = reader.next();
+    st.expect(!waiting.ready && !waiting.fault, "one header byte waits");
+    reader.write(framed.data() + 1, 4);
+    const auto partial = reader.next();
+    st.expect(!partial.ready && !partial.fault, "a short payload waits");
+    reader.write(framed.data() + 5, framed.size() - 5);
+    const auto whole = reader.next();
+    st.expect(whole.ready && !whole.fault && whole.packet.size() == 5 && whole.packet[4] == 0x55, "the short payload completes");
+    const auto idle = reader.next();
+    st.expect(!idle.ready && !idle.fault, "nothing follows a finished packet");
+
+    const std::uint8_t zero[] = {0x00, 0x00};
+    reader.write(zero, 2);
+    const auto bad = reader.next();
+    st.expect(!bad.ready && bad.fault && bad.packet.empty(), "a zero length is a fault");
+}
+
 } // namespace
 
 SelfTestReport run_selftest(std::string_view suite)
@@ -584,7 +696,7 @@ SelfTestReport run_selftest(std::string_view suite)
     SelfTestReport report;
     if (suite != "all" && suite != "lease" && suite != "route" && suite != "event" && suite != "graph"
         && suite != "record" && suite != "voice" && suite != "vad-gate" && suite != "clock"
-        && suite != "gap" && suite != "monitor") {
+        && suite != "gap" && suite != "monitor" && suite != "opus") {
         report.json = "{\"ok\":false,\"function\":\"audio-session\",\"error\":\"unknown suite\"}";
         return report;
     }
@@ -613,6 +725,8 @@ SelfTestReport run_selftest(std::string_view suite)
         check_clock(st);
     if (want_suite(suite, "gap"))
         check_gap(st);
+    if (want_suite(suite, "opus"))
+        check_opus(st);
     report.ok = st.failures.empty();
     report.json = report_json(suite, st);
     return report;
