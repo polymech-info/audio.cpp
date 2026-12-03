@@ -68,6 +68,8 @@ public:
     const Config& config() const noexcept { return cfg_; }
     // Next window uses this start level. The ring and the open clip stay as they are.
     void set_start_dbfs(int db) noexcept;
+    // Turns clip writing on or off. Enabling allocates the pre-roll ring if this station started without one.
+    void set_record(bool on) noexcept;
     Phase phase() const noexcept { return phase_; }
     // RMS of the latest window. Not a peak, and not sound pressure.
     double level_dbfs() const noexcept { return level_dbfs_; }
@@ -163,6 +165,7 @@ public:
     Pump push(const int16_t* samples, std::size_t count);
     Pump disarm();
     void set_start_dbfs(int db) noexcept;
+    void set_record(bool on) noexcept;
 
 private:
     Station station_;

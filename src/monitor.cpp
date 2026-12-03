@@ -1033,9 +1033,31 @@ void Station::set_start_dbfs(int db) noexcept
         reset_attack();
 }
 
+void Station::set_record(bool on) noexcept
+{
+    if (on == cfg_.record)
+        return;
+    cfg_.record = on;
+    if (!on || !ring_.empty() || !pcm_ok(cfg_))
+        return;
+    const int64_t window = std::max<int64_t>(ms_to_frames(cfg_.window_ms), 1);
+    int64_t span = ms_to_frames(cfg_.attack_ms) + ms_to_frames(k_gap_total_ms);
+    span = ((span + window - 1) / window) * window;
+    const int64_t frames = ms_to_frames(cfg_.pre_roll_ms) + span;
+    const std::size_t cap = static_cast<std::size_t>(frames) * static_cast<std::size_t>(cfg_.channels);
+    ring_.assign(cap, 0);
+    ring_pos_ = 0;
+    ring_count_ = 0;
+}
+
 void ClipSink::set_start_dbfs(int db) noexcept
 {
     station_.set_start_dbfs(db);
+}
+
+void ClipSink::set_record(bool on) noexcept
+{
+    station_.set_record(on);
 }
 
 std::vector<std::string> retention_candidates(const std::vector<ClipNote>& notes, RetentionQuery query)
@@ -1664,6 +1686,18 @@ SelfTestReport run_selftest()
         station.set_start_dbfs(-20);
         const auto events = station.push(tone(640, 9000).data(), 640);
         check.expect(count_kind(events, EventKind::ClipOpen) == 0, "a new threshold starts the attack again");
+    }
+
+    {
+        Config cfg = test_config();
+        cfg.record = false;
+        Station station(cfg);
+        check.expect(station.ring_ms() == 0, "alarm-only starts with no ring");
+        station.set_record(true);
+        check.expect(station.config().record, "record can be turned on while waiting");
+        check.expect(station.ring_ms() == 0, "a ring enabled mid-wait starts empty");
+        station.set_record(false);
+        check.expect(!station.config().record, "record can be turned off while waiting");
     }
 
     {

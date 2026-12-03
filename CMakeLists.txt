@@ -151,6 +151,7 @@ if(PM_AUDIO_SPEECH_CLIENTS)
   pm_audio_ensure_miniaudio()
   list(APPEND PM_AUDIO_SOURCES
     src/stt/elevenlabs.cpp
+    src/stt/elevenlabs_batch.cpp
     src/tts/elevenlabs_tts.cpp
     src/tts/voiceover.cpp)
 endif()
