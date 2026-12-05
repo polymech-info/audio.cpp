@@ -25,7 +25,12 @@ public:
     SinkHost(const SinkHost&)            = delete;
     SinkHost& operator=(const SinkHost&) = delete;
 
-    void stop();
+    /// session 0 closes whatever is playing. A non-zero id from an older playback
+    /// is rejected, so a delayed stop cannot cut off the next one.
+    SinkReply stop(std::uint64_t session = 0);
+    /// Play out what is already queued, including a clip shorter than the
+    /// cushion, then close. A mismatched session is left untouched.
+    SinkReply finish(std::uint64_t session = 0);
 
     SinkReply status() const;
     SinkReply outputs();
@@ -33,8 +38,16 @@ public:
     /// A running session switches to that speaker.
     SinkReply select(const nlohmann::json& body);
     SinkReply start(const nlohmann::json& body);
-    /// Interleaved s16. rate and channels describe pcm. 409 when nothing is open.
-    SinkReply push(const std::int16_t* pcm, int frames, std::uint32_t rate, std::uint32_t channels);
+    /// Interleaved s16. rate and channels describe pcm. 409 when nothing is open
+    /// or the session is not the current one. paced refuses a packet that does
+    /// not fit, instead of dropping the tail of it.
+    SinkReply push(const std::int16_t* pcm,
+                   int frames,
+                   std::uint32_t rate,
+                   std::uint32_t channels,
+                   std::uint64_t session = 0,
+                   std::uint64_t seq = 0,
+                   bool paced = false);
 
 private:
     struct Impl;
