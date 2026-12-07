@@ -45,12 +45,30 @@ void write_header(char* hdr, std::uint32_t rate, std::uint16_t channels, std::ui
     put32(hdr + 40, data_bytes);
 }
 
+bool same_path(const std::filesystem::path& a, const std::filesystem::path& b)
+{
+    std::error_code ec;
+    const auto aa = std::filesystem::weakly_canonical(a, ec);
+    if (ec)
+        return false;
+    const auto bb = std::filesystem::weakly_canonical(b, ec);
+    if (ec)
+        return false;
+    return aa == bb;
+}
+
 } // namespace
 
 bool decode_edit_wav(const std::string& src, const std::string& dst, std::size_t max_pcm_bytes)
 {
     if (src.empty() || dst.empty() || max_pcm_bytes < 4)
         return false;
+
+    const std::filesystem::path in = path_from_utf8(src);
+    const std::filesystem::path out = path_from_utf8(dst);
+    if (same_path(in, out))
+        return false;
+
     ma_decoder_config cfg = ma_decoder_config_init(ma_format_s16, 0, 0);
     ma_decoder decoder{};
     if (ma_decoder_init_file(src.c_str(), &cfg, &decoder) != MA_SUCCESS)
@@ -72,12 +90,19 @@ bool decode_edit_wav(const std::string& src, const std::string& dst, std::size_t
             return false;
     }
 
-    const std::filesystem::path out = path_from_utf8(dst);
     std::error_code ec;
     const auto parent = out.parent_path();
-    if (!parent.empty())
+    if (!parent.empty()) {
         std::filesystem::create_directories(parent, ec);
-    std::ofstream file(out, std::ios::binary | std::ios::trunc);
+        if (ec)
+            return false;
+    }
+
+    const auto tmp = out.parent_path()
+                     / (out.filename().string() + ".decoding."
+                        + std::to_string(reinterpret_cast<std::uintptr_t>(&decoder)));
+
+    std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
     if (!file)
         return false;
     bool keep = false;
@@ -91,7 +116,7 @@ bool decode_edit_wav(const std::string& src, const std::string& dst, std::size_t
                 std::filesystem::remove(path, remove_ec);
             }
         }
-    } file_guard{out, &keep};
+    } file_guard{tmp, &keep};
 
     char header[44];
     write_header(header, rate, static_cast<std::uint16_t>(channels), 0);
@@ -114,6 +139,10 @@ bool decode_edit_wav(const std::string& src, const std::string& dst, std::size_t
             file.close();
             return false;
         }
+        if (written + bytes > 0xffffffffu - 36u) {
+            file.close();
+            return false;
+        }
         file.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(bytes));
         if (!file) {
             file.close();
@@ -127,7 +156,7 @@ bool decode_edit_wav(const std::string& src, const std::string& dst, std::size_t
             return false;
         }
     }
-    if (written < static_cast<std::uint64_t>(channels) * 2u || written > 0xffffffffu) {
+    if (written < static_cast<std::uint64_t>(channels) * 2u) {
         file.close();
         return false;
     }
@@ -137,6 +166,12 @@ bool decode_edit_wav(const std::string& src, const std::string& dst, std::size_t
     file.close();
     if (!file)
         return false;
+
+    std::filesystem::rename(tmp, out, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
     keep = true;
     return true;
 }

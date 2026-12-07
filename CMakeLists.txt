@@ -25,6 +25,7 @@ else()
 endif()
 option(PM_AUDIO_SPEECH_CLIENTS "ElevenLabs HTTP clients and the voice-over timeline" ${_PM_AUDIO_CLIENTS_DEFAULT})
 option(PM_AUDIO_SOUND_TRIGGER "PCM trigger and double-whistle detector" ${_PM_AUDIO_CLIENTS_DEFAULT})
+option(PM_AUDIO_ANALYSIS "Real-time FFT spectrum and RPM analysis" ${_PM_AUDIO_CLIENTS_DEFAULT})
 option(PM_AUDIO_FILTER "File filters: decode, DeepFilterNet, GTCRN flag" ${_PM_AUDIO_CLIENTS_DEFAULT})
 
 # Whisper.cpp and ONNX stay Tanit's. This package does not FetchContent them.
@@ -100,6 +101,7 @@ set(PM_AUDIO_SOURCES
   src/devices.cpp
   src/pcm_record_buffer.cpp
   src/decode_pcm.cpp
+  src/listen/pcm_listen.cpp
   src/monitor.cpp
   src/opus_stream.cpp
   src/record_session.cpp
@@ -157,7 +159,7 @@ if(PM_AUDIO_SPEECH_CLIENTS)
     src/tts/voiceover.cpp)
 endif()
 
-if(PM_AUDIO_SOUND_TRIGGER)
+if(PM_AUDIO_SOUND_TRIGGER OR PM_AUDIO_ANALYSIS)
   if(NOT TARGET PFFFT::PFFFT)
     include(FetchContent)
     set(PFFFT_USE_TYPE_FLOAT ON CACHE BOOL "" FORCE)
@@ -173,8 +175,18 @@ if(PM_AUDIO_SOUND_TRIGGER)
     FetchContent_MakeAvailable(pm_pffft)
   endif()
   list(APPEND PM_AUDIO_SOURCES
+    src/dsp/spectrum.cpp
     src/trigger/sound_trigger.cpp
     src/trigger/sound_trigger_whistle.cpp)
+endif()
+
+if(PM_AUDIO_ANALYSIS)
+  list(APPEND PM_AUDIO_SOURCES
+    src/dsp/decimator.cpp
+    src/analysis/analyzer.cpp
+    src/analysis/pattern_tracker.cpp
+    src/analysis/limits.cpp
+    src/analysis/visual.cpp)
 endif()
 
 if(PM_AUDIO_FILTER)
@@ -278,8 +290,11 @@ endif()
 if(PM_AUDIO_SPEECH_CLIENTS)
   target_link_libraries(pm-audio-lib PUBLIC CURL::libcurl miniaudio_hdr)
 endif()
-if(PM_AUDIO_SOUND_TRIGGER)
+if(PM_AUDIO_SOUND_TRIGGER OR PM_AUDIO_ANALYSIS)
   target_link_libraries(pm-audio-lib PUBLIC PFFFT::PFFFT)
+endif()
+if(PM_AUDIO_ANALYSIS)
+  target_compile_definitions(pm-audio-lib PUBLIC PM_AUDIO_HAS_ANALYSIS=1)
 endif()
 if(PM_AUDIO_FILTER)
   target_link_libraries(pm-audio-lib PUBLIC miniaudio_hdr)

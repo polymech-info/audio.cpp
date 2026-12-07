@@ -438,6 +438,8 @@ AAudioStatus aaudio_capture_start(std::uint64_t token, int device_id, bool speci
     aaudio_input_preset_t input = AAUDIO_INPUT_PRESET_VOICE_RECOGNITION;
     if (preset && std::strcmp(preset, "communication") == 0)
         input = AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION;
+    else if (preset && std::strcmp(preset, "generic") == 0)
+        input = AAUDIO_INPUT_PRESET_GENERIC;
     else if (preset && preset[0] != '\0' && std::strcmp(preset, "recognition") != 0)
         return fail("unknown capture preset");
 

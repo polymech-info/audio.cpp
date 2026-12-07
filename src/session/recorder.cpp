@@ -569,6 +569,9 @@ struct Engine {
     std::atomic<bool> want_aec{false};
     std::atomic<bool> want_agc{false};
     std::atomic<bool> tap_on{false};
+    std::atomic<RecorderTapHook> tap_hook{nullptr};
+    void* tap_hook_user = nullptr;
+    std::mutex tap_hook_mu;
     std::atomic<bool> play_on{false};
     std::atomic<bool> worker_done{true};
     std::mutex tap_mu;
@@ -638,7 +641,17 @@ struct Engine {
 
     void tap_push(const std::int16_t* pcm, std::size_t n)
     {
-        if (!pcm || n == 0 || !tap_on.load(std::memory_order_relaxed))
+        if (!pcm || n == 0)
+            return;
+        if (const auto hook = tap_hook.load(std::memory_order_acquire)) {
+            void* user = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(tap_hook_mu);
+                user = tap_hook_user;
+            }
+            hook(pcm, n, user);
+        }
+        if (!tap_on.load(std::memory_order_relaxed))
             return;
         std::lock_guard<std::mutex> lock(tap_mu);
         if (!tap_on.load(std::memory_order_relaxed))
@@ -772,7 +785,10 @@ struct Engine {
             local.frames_written += static_cast<std::int64_t>(n);
             if (play_on.load(std::memory_order_relaxed))
                 play_push(pcm, n);
-            if (tap_on.load(std::memory_order_relaxed)) {
+            const bool want_tap =
+                tap_on.load(std::memory_order_relaxed) ||
+                tap_hook.load(std::memory_order_relaxed) != nullptr;
+            if (want_tap) {
                 if (!tap_live) {
                     tap_rate.reset(file_rate, k_speech_rate);
                     tap_live = true;
@@ -1309,6 +1325,14 @@ void recorder_tap(bool on)
         return;
     }
     eng.tap_on.store(true, std::memory_order_release);
+}
+
+void recorder_set_tap_hook(RecorderTapHook hook, void* user) noexcept
+{
+    Engine& eng = engine();
+    std::lock_guard<std::mutex> lock(eng.tap_hook_mu);
+    eng.tap_hook_user = user;
+    eng.tap_hook.store(hook, std::memory_order_release);
 }
 
 std::size_t recorder_pull_pcm(std::int16_t* dst, std::size_t max_samples)

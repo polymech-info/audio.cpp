@@ -1,7 +1,7 @@
 # pm-audio
 
 
-General purpose C++20 audio library for capture, playback, speech to text, text to speech, pattern recognition, and offline helpers. 
+General purpose C++20 audio library for capture, playback, speech to text, text to speech, pattern recognition, real-time spectrum and RPM analysis, filtered monitor playback, and offline helpers.
 
 The static library is `pm-audio-lib`, namespace `pm::audio`, public headers under `include/pm/audio/`. A top-level build also produces the `pm-audio` test CLI.
 
@@ -23,7 +23,9 @@ The host installs the hooks this library cannot see (log, allow-gates, plugin ta
 
 One lease per process. Capture and playback refuse to start without the current token. Acquiring a lease bumps that token; the previous holder stops when `lease_token()` no longer matches, and a released token cannot be released again. An idle phone call takes the lease. The phone mic takes the lease inside the phone process. The desktop capture behind `/v1/audio` is a different process, and the phone does not hold that lease. A route stores a device descriptor, not a raw id. Mic PCM stays dry unless the host installed a WebRTC backend.
 
-PCM is interleaved s16. A frame count is per channel. `PcmRecordBuffer::push` copies into a fixed ring and does not open a file; a worker grows RAM and spills. A WAV export that does not fit a 32-bit RIFF header fails and leaves the recording in place. `AudioRingBuffer` is single-producer and single-consumer. `push` may wait; a capture callback uses `try_push`. Path helpers live in `pm/audio/text.hpp`. When `pm::commons` is already in the build, or an installed `pm-commons` package is on `CMAKE_PREFIX_PATH`, the library links it. `PM_AUDIO_ASAN` exists and is off unless you turn it on.
+PCM is interleaved s16. A frame count is per channel. `PcmRecordBuffer::push` copies into a fixed ring and does not open a file; a worker grows RAM and spills. A WAV export that does not fit a 32-bit RIFF header fails and leaves the recording in place. `AudioRingBuffer` is single-producer and single-consumer. `push` may wait; a capture callback uses `try_push`. `reopen()` clears a ring after a transport seek or a new listen session without reallocating. Path helpers live in `pm/audio/text.hpp`. When `pm::commons` is already in the build, or an installed `pm-commons` package is on `CMAKE_PREFIX_PATH`, the library links it. `PM_AUDIO_ASAN` exists and is off unless you turn it on.
+
+With `PM_AUDIO_ANALYSIS`, a host ingests the same PCM into `pm::audio::analysis::Analyzer` and `PatternTracker`, optionally into `pm::audio::listen::PcmListenSink` for headphones. The primary desktop consumer today is [`apps/voice-recorder`](../../apps/voice-recorder): file or live input, spectrum and waterfall, RPM, tracking, global analysis limits, and A/B filtered monitor output.
 
 ![Session lease, route, capture, echo, ring, and record](docs/architecture/session.visual-check.1440x900.light.png)
 
@@ -37,18 +39,46 @@ PCM is interleaved s16. A frame count is per channel. `PcmRecordBuffer::push` co
 
 ## Features
 
+### Core session and devices
+
 - PCM ring, session lease, route, level graph, and a small self-test.
+- `SourceHost` and `SinkHost` for one capture or playback session, multi-source mix, feed-without-device, and per-consumer subscribe cursors. The desktop server mounts these on `/v1/audio/*` (see [audio-streaming.md](docs/audio-streaming.md)).
 - Microphone, desktop loopback, and playback through miniaudio, plus device enumeration. Echo cancellation is a shell: the host installs a WebRTC backend, or capture stays dry.
 - A PCM record buffer (RAM, then spill to a temp file), WAV writing, peak and RMS levels, and a cross-process record session file. AAC-LC encoding uses Media Foundation on Windows. The host supplies the config directory and the CLI executable used by the detached toggle.
+- `pm::audio::monitor` RMS windowing and a sound-triggered clip station (level, pre/post roll, optional alarm). Independent from the analysis stack.
+- `decode_edit_wav` normalizes arbitrary miniaudio-readable inputs to 16-bit WAV without leaving a partial file on failure.
+
+### Voice, speech, and subtitles
+
 - Voice activity, wake-word matching, utterance replay, and a voice pipeline worker.
 - Subtitle cues (SRT, VTT, SBV).
 - ElevenLabs speech-to-text, text-to-speech, voice change, and a voice-over timeline.
 - Markdown and plain-text preparation for speech (md4c).
-- PCM sound trigger and a double-whistle detector. The ridge rules, the training profile, and the recorded takes are in [docs/audio-patterns.md](docs/audio-patterns.md).
-- File decode, DeepFilterNet, and GTCRN. DeepFilterNet and MOSS Nano are soft-loaded DLLs. GTCRN soft-loads `onnxruntime.dll` on Windows.
 - WAV read and write, language codes, and ggml Whisper model lookup. Whisper.cpp inference is compiled in when a `whisper` target already exists and the plugin DLL is off.
 - VibeVoice in-process when a `vibevoice` target already exists. A plugin build installs `load` / `unload` / `tts` instead.
 - Windows TTS and Windows AI speech when C++/WinRT headers are on the include path (`PM_AUDIO_HAS_WINRT`). Other builds keep a stub that throws.
+
+### Pattern matching (Ridge)
+
+- PCM sound trigger and a double-whistle detector. The ridge rules, the training profile, and the recorded takes are in [docs/audio-patterns.md](docs/audio-patterns.md).
+
+### Real-time analysis (`PM_AUDIO_ANALYSIS`)
+
+Compiled behind `PM_AUDIO_HAS_ANALYSIS=1`. Fetches PFFFT when `PM_AUDIO_SOUND_TRIGGER` or `PM_AUDIO_ANALYSIS` is on.
+
+- **`Analyzer`** (`pm/audio/analysis/analyzer.hpp`): streaming metrics (RMS, peak, crest, kurtosis, clip), dual-band FFT snapshots (low-frequency decimated path plus full bandwidth), spectral peaks, optional peak hold, configurable resolution (Fast / Normal / Precision), and acoustic RPM with manual reference and harmonic preference.
+- **DSP** (`src/dsp/`): Hann-windowed PFFFT spectrum, half-band decimator for the LF band, shared `pm::audio::dsp::Biquad` coefficient helpers.
+- **`AnalysisLimits`** (`pm/audio/analysis/limits.hpp`): host-wide gates on carrier and repetition rate, level and SNR thresholds (absolute, adaptive, or combined), duration and cycle counts, jitter and drift caps, presence ratio, frequency exclusions (with optional harmonic ignore), and `stable_only`. Helpers map limits onto spectrum bins and pattern candidates.
+- **`PatternTracker`** (`pm/audio/analysis/pattern_tracker.hpp`): tones, impulse trains, and modulation over a sliding observation window; stability, confidence, shaft order vs RPM; pin patterns for the UI. Consumes PCM and/or spectrum bins under the same limits.
+- **`PcmListenSink`** (`pm/audio/listen/pcm_listen.hpp`): pushes filtered PCM to a playback device (miniaudio). Modes: raw, bandpass, notch, track (follow a pattern carrier), envelope sonification. Optional follow-analysis-limits, A/B raw vs filtered, gain, limiter, mute, and preferred output device name with reroute notification.
+- **Plot preparation** (`pm/audio/analysis/visual.hpp`): band pick, Hz/dB mapping, spectrum smoothing, waterfall grid, heat palette, in-band peak stats. Hosts draw with CUI, Compose, or software buffers — see [analysis-visual.md](docs/analysis-visual.md).
+
+### Offline filters (`PM_AUDIO_FILTER`)
+
+- File decode pipeline, DeepFilterNet, and GTCRN. DeepFilterNet and MOSS Nano are soft-loaded DLLs. GTCRN soft-loads `onnxruntime.dll` on Windows.
+
+### Platform
+
 - AAudio capture on Android. Desktop builds compile a stub.
 
 ## Dependencies
@@ -65,7 +95,7 @@ Fetched only for a standalone build, or when the parent turns the option on:
 | library | pin | option | used for |
 | --- | --- | --- | --- |
 | curl | 8.12.1 | `PM_AUDIO_SPEECH_CLIENTS` | ElevenLabs clients and voice-over |
-| pffft | `b3344191` | `PM_AUDIO_SOUND_TRIGGER` | sound trigger |
+| pffft | `b3344191` | `PM_AUDIO_SOUND_TRIGGER` or `PM_AUDIO_ANALYSIS` | sound trigger FFT; analysis spectrum |
 | md4c | release-0.5.2 | standalone, if no `md4c` target | markdown speech |
 | CLI11 | v2.4.2 | the `pm-audio` executable only | CLI |
 
@@ -80,7 +110,7 @@ Not fetched. Supply them, or leave the feature idle:
 | C++/WinRT | `PM_AUDIO_HAS_WINRT` plus the Windows SDK include |
 | WebRTC APM | host calls `set_apm_backend` |
 
-A parent build defaults `PM_AUDIO_SPEECH_CLIENTS`, `PM_AUDIO_SOUND_TRIGGER`, and `PM_AUDIO_FILTER` to off, so a small host does not fetch curl or pffft. A standalone build defaults them to on.
+A parent build defaults `PM_AUDIO_SPEECH_CLIENTS`, `PM_AUDIO_SOUND_TRIGGER`, `PM_AUDIO_ANALYSIS`, and `PM_AUDIO_FILTER` to off, so a small host does not fetch curl or pffft. A standalone build defaults them to on. Apps that only need analysis (for example voice-recorder) typically set speech clients, sound trigger, and filter off and `PM_AUDIO_ANALYSIS` on.
 
 `MINIAUDIO_IMPLEMENTATION` belongs in one translation unit of the final binary. The static library only calls `ma_*`. The `pm-audio` executable and the Android `pm_image_jni` library compile `src/miniaudio_impl.cpp`. Desktop already compiles `src/core/audio_devices.cpp` and must not add a second one.
 
@@ -123,9 +153,17 @@ Success is one JSON object on stdout and exit 0. Failure is `{"ok":false,"error"
 ## Example setup
 
 ```cmake
+# Full desktop audio stack:
 set(PM_AUDIO_SPEECH_CLIENTS ON CACHE BOOL "" FORCE)
 set(PM_AUDIO_SOUND_TRIGGER ON CACHE BOOL "" FORCE)
+set(PM_AUDIO_ANALYSIS ON CACHE BOOL "" FORCE)
 set(PM_AUDIO_FILTER ON CACHE BOOL "" FORCE)
+
+# Analyzer-only host (voice-recorder style):
+# set(PM_AUDIO_SPEECH_CLIENTS OFF CACHE BOOL "" FORCE)
+# set(PM_AUDIO_SOUND_TRIGGER OFF CACHE BOOL "" FORCE)
+# set(PM_AUDIO_ANALYSIS ON CACHE BOOL "" FORCE)
+# set(PM_AUDIO_FILTER OFF CACHE BOOL "" FORCE)
 
 if(NOT TARGET pm-audio-lib)
   add_subdirectory(packages/audio.cpp
@@ -146,9 +184,12 @@ set(PM_AUDIO_ONNX_ROOT "/opt/onnxruntime" CACHE PATH "" FORCE)
 
 ## References Internal
 
+- [Analysis visuals (portable vs Compose/CUI)](./docs/analysis-visual.md)
+- [LAN PCM streaming and Opus edge](./docs/audio-streaming.md)
 - [AEC3 lab and rollout](./docs/aec3.md)
 - [Audio filters](./docs/audio-next-filters.md)
 - [Feature extraction, pattern matching (Ridge)](./docs/audio-patterns.md)
+- [Voice recorder analyzer UI](../../apps/voice-recorder) (consumer of analysis + listen)
 - [Android Handsfree implementation notes](./docs/handsfree-android.md)
 - [Android audio pipe](../../android/docs/audio-pipe.md)
 - [Desktop audio routes](../server.cpp/src/node-features/audio/node_audio.cpp)

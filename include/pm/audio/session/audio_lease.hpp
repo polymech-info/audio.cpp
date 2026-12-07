@@ -19,6 +19,8 @@ enum class SessionKind : uint8_t {
     LanRemote,
     PhoneCall,
     Recorder,
+    /** Mic open for live analyzer only; a take preempts this holder. */
+    RecorderAnalyzer,
 };
 
 enum class LeaseAction : uint8_t {

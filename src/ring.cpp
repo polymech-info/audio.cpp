@@ -122,4 +122,12 @@ void AudioRingBuffer::cancel()
     log::trace("[cancel] AudioRingBuffer::cancel");
 }
 
+void AudioRingBuffer::reopen() noexcept
+{
+    cancelled.store(false, std::memory_order_release);
+    done.store(false, std::memory_order_release);
+    rpos.store(0, std::memory_order_relaxed);
+    wpos.store(0, std::memory_order_relaxed);
+}
+
 } // namespace pm::audio

@@ -81,6 +81,12 @@ std::string wav_quiet_spans(const std::string& path);
 // stays as started. Off discards the queue. Stop keeps it so the caller can drain.
 // The worker is still the only ring reader, and a full queue drops samples.
 void recorder_tap(bool on);
+
+/// Side feed of 16 kHz mono tap PCM (e.g. FFT analyzer). Runs on the recorder worker;
+/// does not compete with [recorder_pull_pcm].
+using RecorderTapHook = void (*)(const std::int16_t* pcm, std::size_t frames, void* user);
+void recorder_set_tap_hook(RecorderTapHook hook, void* user) noexcept;
+
 // Drains queued 16 kHz frames. 0 when the queue is empty. Works after stop.
 std::size_t recorder_pull_pcm(std::int16_t* dst, std::size_t max_samples);
 

@@ -89,7 +89,7 @@ Config clamp(Config in) noexcept
     out.attack_ms = clamp_int(in.attack_ms, 20, 2000);
     out.pre_roll_ms = clamp_int(in.pre_roll_ms, 0, 30000);
     out.post_roll_ms = clamp_int(in.post_roll_ms, 0, 30000);
-    out.max_clip_ms = clamp_int(in.max_clip_ms, 5000, 3600000);
+    out.max_clip_ms = clamp_int(in.max_clip_ms, 5000, 8 * 60 * 60 * 1000);
     out.window_ms = clamp_int(in.window_ms, 10, 100);
     const int span = out.pre_roll_ms + out.attack_ms + out.window_ms;
     if (out.max_clip_ms < span)
@@ -1033,6 +1033,15 @@ void Station::set_start_dbfs(int db) noexcept
         reset_attack();
 }
 
+void Station::set_max_clip_ms(int ms) noexcept
+{
+    int next = clamp_int(ms, 5000, 8 * 60 * 60 * 1000);
+    const int span = cfg_.pre_roll_ms + cfg_.attack_ms + cfg_.window_ms;
+    if (next < span)
+        next = span;
+    cfg_.max_clip_ms = next;
+}
+
 void Station::set_record(bool on) noexcept
 {
     if (on == cfg_.record)
@@ -1053,6 +1062,11 @@ void Station::set_record(bool on) noexcept
 void ClipSink::set_start_dbfs(int db) noexcept
 {
     station_.set_start_dbfs(db);
+}
+
+void ClipSink::set_max_clip_ms(int ms) noexcept
+{
+    station_.set_max_clip_ms(ms);
 }
 
 void ClipSink::set_record(bool on) noexcept

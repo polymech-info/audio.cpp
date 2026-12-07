@@ -39,6 +39,7 @@ struct AudioRingBuffer {
     void wait_for(size_t n);
     void mark_done();
     void cancel();
+    void reopen() noexcept;
 
     bool exhausted() const noexcept
     {

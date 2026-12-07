@@ -1,11 +1,10 @@
 #include "pm/audio/trigger/sound_trigger.hpp"
 #include "pm/audio/text.hpp"
 
+#include "pm/audio/dsp/spectrum.hpp"
 #include "pm/audio/trigger/sound_trigger_whistle.hpp"
 
 #include "pm/audio/log.hpp"
-
-#include <pffft/pffft.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -83,69 +82,7 @@ bool read_f32le(std::istream& in, float& value)
     return true;
 }
 
-class Spectrum {
-public:
-    struct SetupDeleter {
-        void operator()(PFFFT_Setup* value) const noexcept
-        {
-            if (value)
-                pffft_destroy_setup(value);
-        }
-    };
-    struct AlignedDeleter {
-        void operator()(float* value) const noexcept
-        {
-            if (value)
-                pffft_aligned_free(value);
-        }
-    };
-
-    Spectrum()
-        : setup_(pffft_new_setup(static_cast<int>(k_fft_size), PFFFT_REAL)),
-          input_(allocate()),
-          output_(allocate()),
-          work_(allocate())
-    {
-        if (!setup_ || !input_ || !output_ || !work_)
-            throw std::bad_alloc();
-        for (std::size_t i = 0; i < k_fft_size; ++i)
-            window_[i] = (0.5f - 0.5f * std::cos(
-                2.0f * k_pi * static_cast<float>(i)
-                / static_cast<float>(k_fft_size - 1))) / 32768.0f;
-    }
-
-    Spectrum(const Spectrum&) = delete;
-    Spectrum& operator=(const Spectrum&) = delete;
-
-    void power(const std::int16_t* pcm, SpectrumBins& bins)
-    {
-        for (std::size_t i = 0; i < k_fft_size; ++i)
-            input_.get()[i] = static_cast<float>(pcm[i]) * window_[i];
-        pffft_transform_ordered(setup_.get(), input_.get(), output_.get(),
-                                work_.get(), PFFFT_FORWARD);
-        bins[0] = output_.get()[0] * output_.get()[0];
-        bins[k_fft_size / 2] = output_.get()[1] * output_.get()[1];
-        for (std::size_t k = 1; k < k_fft_size / 2; ++k) {
-            const float re = output_.get()[2 * k];
-            const float im = output_.get()[2 * k + 1];
-            bins[k] = re * re + im * im;
-        }
-    }
-
-private:
-    static std::unique_ptr<float, AlignedDeleter> allocate()
-    {
-        return std::unique_ptr<float, AlignedDeleter>(
-            static_cast<float*>(
-                pffft_aligned_malloc(k_fft_size * sizeof(float))));
-    }
-
-    std::unique_ptr<PFFFT_Setup, SetupDeleter> setup_;
-    std::unique_ptr<float, AlignedDeleter> input_;
-    std::unique_ptr<float, AlignedDeleter> output_;
-    std::unique_ptr<float, AlignedDeleter> work_;
-    std::array<float, k_fft_size> window_{};
-};
+using Spectrum = dsp::RealSpectrum;
 
 float activity_threshold(float noise_rms) noexcept
 {
@@ -338,7 +275,7 @@ TemplateSequence event_features(const std::int16_t* pcm, std::size_t samples,
     const float threshold = activity_threshold(
         estimate_noise_rms(pcm, samples, sample_rate));
     EventBuilder builder;
-    Spectrum fft;
+    Spectrum fft{k_fft_size};
     SpectrumBins power{};
     for (std::size_t offset = 0; offset <= samples - k_fft_size;
          offset += k_hop_size) {
@@ -347,7 +284,7 @@ TemplateSequence event_features(const std::int16_t* pcm, std::size_t samples,
         FeatureFrame frame{};
         const FeatureFrame* feature = nullptr;
         if (builder.needs_features(active)) {
-            fft.power(pcm + offset, power);
+            fft.power_legacy(pcm + offset, power.data(), power.size());
             frame = log_band_features(power);
             feature = &frame;
         }
@@ -657,7 +594,7 @@ std::vector<FrameMetrics> inspect_pcm(const std::int16_t* pcm,
     if (!pcm || sample_rate < 8000 || samples < k_fft_size)
         return result;
     result.reserve((samples - k_fft_size) / k_hop_size + 1);
-    Spectrum fft;
+    Spectrum fft{k_fft_size};
     SpectrumBins spectrum{};
     WhistleTracker ridge;
     const WhistleConfig band;
@@ -668,7 +605,7 @@ std::vector<FrameMetrics> inspect_pcm(const std::int16_t* pcm,
         auto m = basic_metrics(pcm + offset, noise, time_ms);
         const SpectrumBins* spec = nullptr;
         if (m.active) {
-            fft.power(pcm + offset, spectrum);
+            fft.power_legacy(pcm + offset, spectrum.data(), spectrum.size());
             add_spectral_metrics(
                 spectrum, sample_rate, band.min_hz, band.max_hz, m);
             spec = &spectrum;
@@ -1058,7 +995,7 @@ bool load_profile(const std::filesystem::path& path, Profile& profile,
 struct Engine::Impl {
     std::vector<Profile> profiles;
     std::vector<WhistleTracker> whistle_states;
-    Spectrum fft;
+    Spectrum fft{k_fft_size};
     SpectrumBins spectrum{};
     std::vector<std::int16_t> pending;
     std::size_t pending_cursor = 0;
@@ -1260,7 +1197,7 @@ std::vector<Detection> Engine::process(const std::int16_t* pcm,
         const bool needs_spectrum =
             (m.active && impl_->has_whistle_profiles) || template_features;
         if (needs_spectrum)
-            impl_->fft.power(frame, impl_->spectrum);
+            impl_->fft.power_legacy(frame, impl_->spectrum.data(), impl_->spectrum.size());
         if (impl_->has_whistle_profiles) {
             impl_->process_whistles(
                 m, m.active && needs_spectrum ? &impl_->spectrum : nullptr,

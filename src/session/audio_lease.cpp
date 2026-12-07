@@ -29,6 +29,7 @@ const char* session_kind_name(SessionKind kind) noexcept
     case SessionKind::LanRemote:       return "lan_remote";
     case SessionKind::PhoneCall:       return "phone_call";
     case SessionKind::Recorder:        return "recorder";
+    case SessionKind::RecorderAnalyzer: return "recorder-analyzer";
     }
     return "none";
 }
@@ -45,6 +46,7 @@ SessionKind parse_session_kind(std::string_view token) noexcept
     if (token == "lan_remote")       return SessionKind::LanRemote;
     if (token == "phone_call")       return SessionKind::PhoneCall;
     if (token == "recorder")         return SessionKind::Recorder;
+    if (token == "recorder-analyzer") return SessionKind::RecorderAnalyzer;
     return SessionKind::None;
 }
 
@@ -103,6 +105,12 @@ LeaseDecision preempt(SessionKind holder, SessionKind incoming) noexcept
     // A recording takes the microphone from dictation. A live session keeps it.
     if (holder == SessionKind::Dictation && incoming == SessionKind::Recorder)
         return {LeaseAction::Preempt, "recording replaces dictation"};
+
+    if (holder == SessionKind::RecorderAnalyzer && incoming == SessionKind::Recorder)
+        return {LeaseAction::Preempt, "recording replaces analyzer preview"};
+
+    if (incoming == SessionKind::RecorderAnalyzer && holder == SessionKind::Recorder)
+        return {LeaseAction::Deny, "audio lease busy"};
 
     // Read-aloud holds only the speaker and yields to any live session.
     if (holder == SessionKind::ReadAloud)
@@ -176,7 +184,8 @@ bool lease_allows_capture(SessionKind kind) noexcept
         || kind == SessionKind::AiConversation
         || kind == SessionKind::WalkieTransmit
         || kind == SessionKind::GroupVoice
-        || kind == SessionKind::Recorder;
+        || kind == SessionKind::Recorder
+        || kind == SessionKind::RecorderAnalyzer;
 }
 
 bool lease_allows_playback(SessionKind kind) noexcept
