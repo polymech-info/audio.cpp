@@ -186,7 +186,8 @@ if(PM_AUDIO_ANALYSIS)
     src/analysis/analyzer.cpp
     src/analysis/pattern_tracker.cpp
     src/analysis/limits.cpp
-    src/analysis/visual.cpp)
+    src/analysis/visual.cpp
+    src/analysis/level_history.cpp)
 endif()
 
 if(PM_AUDIO_FILTER)

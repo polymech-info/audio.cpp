@@ -66,7 +66,8 @@ Kotlin renders:
 
 - **Spectrum** — `Canvas` polyline or bars from `bins` + `PlotRange`
 - **Waterfall** — `Bitmap` or column of `heat_color(u)` rects from `WaterfallGrid` rows
-- **Waveform** — keep lightweight RMS history ring (host); not in `visual` yet
+- **Waveform / level pan** — `pm::audio::analysis::visual::LevelHistory` (mono int16 ring +
+  30 Hz min/max buckets); hosts query `fill_envelope` for the visible window
 - **Stats** — vertical groups (same layout as desktop info rail)
 
 Monitor preset can share the widget with `PcmListenSink` config mirrored in Kotlin
