@@ -48,8 +48,10 @@ public:
 
     struct Callbacks {
         std::function<void()>                   on_ready;
-        std::function<void(const std::string&)> on_output_transcript; // translated
-        std::function<void(const std::string&)> on_input_transcript;  // source
+        std::function<void(const std::string&)> on_output_transcript; // translated deltas
+        std::function<void(const std::string&)> on_input_transcript;  // source deltas
+        std::function<void(const std::string&)> on_output_transcript_done;
+        std::function<void(const std::string&)> on_input_transcript_done;
         std::function<void(double)>             on_level;             // mic [0,1]
         std::function<void(const std::string&)> on_error;
         std::function<void(const std::string&)> on_auth_error;

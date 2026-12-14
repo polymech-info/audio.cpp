@@ -547,7 +547,9 @@ std::vector<uint8_t> elevenlabs_voice_change(
         if (headers) curl_slist_free_all(headers);
     };
 
-    const std::string auth_header = "xi-api-key: " + cfg.api_key;
+    const std::string auth_header = cfg.use_bearer
+        ? "Authorization: Bearer " + cfg.api_key
+        : "xi-api-key: " + cfg.api_key;
     headers = curl_slist_append(headers, auth_header.c_str());
     if (!headers)
         throw std::runtime_error("elevenlabs_voice_change: could not allocate request headers");

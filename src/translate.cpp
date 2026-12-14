@@ -750,6 +750,12 @@ bool RealtimeTranslateSession::start(const Config& cfg, Callbacks cb, std::strin
     scb.on_input_transcript = [impl](const std::string& d) {
         if (impl->cb.on_input_transcript) impl->cb.on_input_transcript(d);
     };
+    scb.on_output_transcript_done = [impl](const std::string& d) {
+        if (impl->cb.on_output_transcript_done) impl->cb.on_output_transcript_done(d);
+    };
+    scb.on_input_transcript_done = [impl](const std::string& d) {
+        if (impl->cb.on_input_transcript_done) impl->cb.on_input_transcript_done(d);
+    };
     scb.on_error = [impl](const std::string& m) {
         impl->failed.store(true);
         if (impl->cb.on_error) impl->cb.on_error(m);

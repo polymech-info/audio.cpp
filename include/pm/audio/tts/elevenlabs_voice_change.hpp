@@ -19,6 +19,8 @@ struct ElevenLabsVoiceChangeConfig {
     long        transfer_timeout_seconds = 300;
     bool        remove_background_noise = false;
     bool        enable_logging = true;
+    /// Tanit proxy: Authorization Bearer. Direct ElevenLabs keeps xi-api-key.
+    bool        use_bearer = false;
 };
 
 /// Convert the voice in @p source_audio_path with ElevenLabs speech-to-speech.
