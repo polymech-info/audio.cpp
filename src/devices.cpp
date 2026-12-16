@@ -277,7 +277,8 @@ void AudioInput::start(std::function<void(const int16_t*, size_t)> on_pcm,
                        const std::string& device_name,
                        uint32_t sample_rate,
                        uint32_t channels,
-                       bool apm_ns)
+                       bool apm_ns,
+                       bool processing)
 {
     if (m_->running.load())
         stop();
@@ -328,7 +329,8 @@ void AudioInput::start(std::function<void(const int16_t*, size_t)> on_pcm,
     if (use_specific)
         cfg.capture.pDeviceID = &device_id;
 
-    if (sample_rate == constants::k_capture_sample_rate &&
+    if (processing &&
+        sample_rate == constants::k_capture_sample_rate &&
         channels == constants::k_capture_channels) {
         m_->echo_canceller = EchoCancellationProcessor::create({
             static_cast<int>(sample_rate),

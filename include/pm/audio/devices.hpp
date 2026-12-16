@@ -48,7 +48,8 @@ public:
                const std::string& device_name = "",
                uint32_t sample_rate = constants::k_capture_sample_rate,
                uint32_t channels    = constants::k_capture_channels,
-               bool apm_ns          = constants::k_apm_ns);
+               bool apm_ns          = constants::k_apm_ns,
+               bool processing      = true);
 
     void stop();
     void process_render_reference(const int16_t* pcm, size_t frame_count);
