@@ -113,6 +113,25 @@ std::vector<std::uint8_t> Encoder::encode(const std::int16_t* pcm, std::size_t s
     return packet;
 }
 
+std::vector<std::int16_t> Decoder::decode_flex(const std::uint8_t* packet, std::size_t bytes)
+{
+    fault_.clear();
+    if (impl_ == nullptr || packet == nullptr || bytes == 0 || bytes > static_cast<std::size_t>(k_max_packet)) {
+        fault_ = "short";
+        return {};
+    }
+    const int max_samples = impl_->rate * 120 / 1000;
+    std::vector<std::int16_t> pcm(static_cast<std::size_t>(max_samples) * static_cast<std::size_t>(impl_->channels));
+    const int frames = opus_decode(
+        impl_->dec, packet, static_cast<opus_int32>(bytes), pcm.data(), max_samples, 0);
+    if (frames <= 0) {
+        fault_ = "decode";
+        return {};
+    }
+    pcm.resize(static_cast<std::size_t>(frames) * static_cast<std::size_t>(impl_->channels));
+    return pcm;
+}
+
 Decoder::Decoder() = default;
 Decoder::~Decoder() { delete impl_; }
 

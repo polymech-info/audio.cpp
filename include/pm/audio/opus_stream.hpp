@@ -58,6 +58,9 @@ public:
     /// One packet in, one 20 ms PCM frame out. Empty means the packet was not
     /// a healthy frame. A short or corrupt packet does not become silence.
     std::vector<std::int16_t> decode(const std::uint8_t* packet, std::size_t bytes);
+    /// One Opus packet in, however many samples it carries (up to 120 ms).
+    /// Live audio uses this. `decode` stays the 20 ms LAN contract.
+    std::vector<std::int16_t> decode_flex(const std::uint8_t* packet, std::size_t bytes);
     const std::string& fault() const { return fault_; }
 
 private:
