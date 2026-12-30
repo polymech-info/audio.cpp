@@ -113,6 +113,9 @@ public:
     /// Write a canonical RIFF PCM WAV to @p dst. The buffer keeps its samples.
     bool write_wav(const std::filesystem::path& dst) const;
 
+    /// Fill @p buckets min/max peaks in -1..1. Returns the bucket count, or 0.
+    int copy_peaks(float* mins, float* maxs, int buckets) const;
+
 private:
     void worker_main();
     void drain_locked(std::unique_lock<std::mutex>& lk) const;

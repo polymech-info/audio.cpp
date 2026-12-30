@@ -470,4 +470,72 @@ bool PcmRecordBuffer::write_wav(const std::filesystem::path& dst) const
     return ok;
 }
 
+int PcmRecordBuffer::copy_peaks(float* mins, float* maxs, int buckets) const
+{
+    if (!mins || !maxs || buckets < 2)
+        return 0;
+    std::vector<int16_t> tail;
+    uint16_t ch = 0;
+    uint64_t spilled = 0;
+    std::filesystem::path spill;
+    {
+        std::unique_lock<std::mutex> lk(mu_);
+        drain_locked(lk);
+        close_spill_locked();
+        tail = samples_;
+        ch = channels_;
+        spilled = spilled_samples_;
+        spill = spill_path_;
+        exporting_ = false;
+        cv_.notify_all();
+    }
+    if (ch == 0)
+        return 0;
+    const uint64_t total_samples = spilled + tail.size();
+    const uint64_t frames = total_samples / ch;
+    if (frames == 0)
+        return 0;
+    for (int i = 0; i < buckets; ++i) {
+        mins[i] = 0.f;
+        maxs[i] = 0.f;
+    }
+    auto take = [&](const int16_t* pcm, uint64_t count, uint64_t origin) {
+        for (uint64_t i = 0; i < count; ++i) {
+            const uint64_t frame = (origin + i) / ch;
+            int bucket = static_cast<int>((frame * static_cast<uint64_t>(buckets)) / frames);
+            if (bucket >= buckets)
+                bucket = buckets - 1;
+            const float sample = static_cast<float>(pcm[i]) / 32768.f;
+            if (sample < mins[bucket])
+                mins[bucket] = sample;
+            if (sample > maxs[bucket])
+                maxs[bucket] = sample;
+        }
+    };
+    uint64_t origin = 0;
+    if (spilled > 0) {
+        if (spill.empty())
+            return 0;
+        std::ifstream spill_in(spill, std::ios::binary);
+        if (!spill_in)
+            return 0;
+        std::vector<int16_t> chunk(64 * 1024);
+        uint64_t left = spilled;
+        while (left > 0) {
+            const uint64_t ask = std::min<uint64_t>(chunk.size(), left);
+            spill_in.read(reinterpret_cast<char*>(chunk.data()),
+                          static_cast<std::streamsize>(ask * sizeof(int16_t)));
+            const auto got = static_cast<uint64_t>(spill_in.gcount()) / sizeof(int16_t);
+            if (got == 0)
+                return 0;
+            take(chunk.data(), got, origin);
+            origin += got;
+            left -= got;
+        }
+    }
+    if (!tail.empty())
+        take(tail.data(), tail.size(), origin);
+    return buckets;
+}
+
 } // namespace pm::audio
